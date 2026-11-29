@@ -3,6 +3,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from typing import cast
+from unittest.mock import Mock
 from uuid import UUID
 
 import jwt
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from jwt import PyJWK
 from pydantic import ValidationError
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 
 from careeros_job.adapters.http import JwtTokenVerifier, create_http_app
 from careeros_job.adapters.postgresql.migrations.runner import PostgresMigrationRunner
@@ -199,6 +201,45 @@ def application(
 
 def headers(key: str = "manual-capture-0001") -> dict[str, str]:
     return {"Authorization": "Bearer valid-token", "Idempotency-Key": key}
+
+
+def test_manual_capture_redacts_persistence_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    markers = ("synthetic-statement", "synthetic-parameter", "synthetic-driver-detail")
+    failure = OperationalError(markers[0], {"value": markers[1]}, RuntimeError(markers[2]))
+    api, repository = application()
+    monkeypatch.setattr(repository, "capture", Mock(side_effect=failure))
+    correlation_id = "job-persistence-1"
+    with api:
+        response = api.post(
+            "/v1/jobs/manual",
+            json=draft(),
+            headers={**headers(), "X-Correlation-ID": correlation_id},
+        )
+        schema = api.get("/openapi.json").json()
+
+    response_docs = schema["paths"]["/v1/jobs/manual"]["post"]["responses"]["503"]
+    assert "application/problem+json" in response_docs["content"]
+    assert (
+        "correlationId"
+        in response_docs["content"]["application/problem+json"]["schema"]["properties"]
+    )
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.headers["x-correlation-id"] == correlation_id
+    assert response.json()["correlationId"] == correlation_id
+    assert response.json()["code"] == "PERSISTENCE_UNAVAILABLE"
+    assert "persistence_failure" in caplog.text
+    assert any(
+        record.message == "persistence_failure"
+        and getattr(record, "correlation_id", None) == correlation_id
+        for record in caplog.records
+    )
+    for marker in markers:
+        assert marker not in response.text
+        assert marker not in caplog.text
 
 
 def test_manual_capture_preserves_provenance_and_owner_with_idempotent_replay() -> None:

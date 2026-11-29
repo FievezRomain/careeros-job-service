@@ -2,11 +2,14 @@ import json
 import logging
 import os
 from collections.abc import Iterator
+from traceback import format_exception
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 
 from careeros_job.adapters.http import JsonFormatter, create_http_app
 from careeros_job.adapters.postgresql.migrations.runner import (
@@ -129,6 +132,20 @@ def test_http_startup_fails_closed_when_migrations_are_incomplete() -> None:
 
 
 @pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="isolated PostgreSQL unavailable")
+def test_startup_redacts_persistence_failure() -> None:
+    migrations = Mock()
+    migrations.apply_pending.side_effect = OperationalError(
+        "synthetic-statement", {"value": "synthetic-parameter"}, RuntimeError("synthetic-driver")
+    )
+    app = create_http_app(StartService(migrations))
+    with (
+        pytest.raises(RuntimeError, match="Persistence startup failed") as raised,
+        TestClient(app),
+    ):
+        pytest.fail("startup accepted a persistence failure")
+    assert "synthetic-" not in "".join(format_exception(raised.value))
+
+
 def test_postgresql_migration_upgrade_verification_and_rollback() -> None:
     database_url = os.environ["TEST_DATABASE_URL"]
     runner = PostgresMigrationRunner.from_url(database_url)

@@ -78,7 +78,7 @@ class Uuid4Factory:
 def create_application() -> FastAPI:
     settings = ServiceSettings()
     database_url = settings.database_url.get_secret_value()
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
     migrations = PostgresMigrationRunner(engine)
     opportunities = SqlAlchemyOpportunityRepository(engine)
     discovery = SqlAlchemyDiscoveryRepository(engine)

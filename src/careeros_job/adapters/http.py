@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWK, PyJWKClient, PyJWTError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from careeros_job.application.discovery import (
     DiscoveryIdempotencyConflict,
@@ -158,6 +159,8 @@ def create_http_app(
         try:
             start_service.execute()
             yield
+        except SQLAlchemyError:
+            raise RuntimeError("Persistence startup failed.") from None
         finally:
             if shutdown is not None:
                 shutdown()
@@ -195,6 +198,42 @@ def create_http_app(
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return HealthResponse(state=current)
 
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(request: Request, error: HTTPException) -> JSONResponse:
+        details: dict[str, object] = error.detail if isinstance(error.detail, dict) else {}
+        problem_code = str(details.get("code", "REQUEST_FAILED"))
+        problem = Problem(
+            type=f"https://api.careeros.invalid/problems/{problem_code.lower()}",
+            title=str(details.get("title", "Request failed")),
+            status=error.status_code,
+            detail=str(details.get("detail", "The request could not be completed.")),
+            code=problem_code,
+            correlation_id=request.state.correlation_id,
+        )
+        headers = {"WWW-Authenticate": "Bearer"} if error.status_code == 401 else None
+        return JSONResponse(
+            problem.model_dump(by_alias=True),
+            status_code=error.status_code,
+            media_type="application/problem+json",
+            headers=headers,
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def persistence_failure(request: Request, _: SQLAlchemyError) -> JSONResponse:
+        request_logger.warning(
+            "persistence_failure",
+            extra={"correlation_id": request.state.correlation_id, "status": 503},
+        )
+        return await http_exception_handler(
+            request,
+            _http_error(
+                503,
+                "PERSISTENCE_UNAVAILABLE",
+                "Persistence unavailable",
+                "The data store is temporarily unavailable.",
+            ),
+        )
+
     if capture_manual is not None and token_verifier is not None:
         app.state.token_verifier = token_verifier
 
@@ -215,26 +254,6 @@ def create_http_app(
                     "Unauthenticated",
                     "A valid bearer token is required.",
                 ) from None
-
-        @app.exception_handler(HTTPException)
-        async def http_exception_handler(request: Request, error: HTTPException) -> JSONResponse:
-            details: dict[str, object] = error.detail if isinstance(error.detail, dict) else {}
-            problem_code = str(details.get("code", "REQUEST_FAILED"))
-            problem = Problem(
-                type=f"https://api.careeros.invalid/problems/{problem_code.lower()}",
-                title=str(details.get("title", "Request failed")),
-                status=error.status_code,
-                detail=str(details.get("detail", "The request could not be completed.")),
-                code=problem_code,
-                correlation_id=request.state.correlation_id,
-            )
-            headers = {"WWW-Authenticate": "Bearer"} if error.status_code == 401 else None
-            return JSONResponse(
-                problem.model_dump(by_alias=True),
-                status_code=error.status_code,
-                media_type="application/problem+json",
-                headers=headers,
-            )
 
         @app.exception_handler(RequestValidationError)
         async def validation_exception_handler(
@@ -260,6 +279,14 @@ def create_http_app(
             )
 
         Account = Annotated[AccountContext, Depends(require_account_context)]
+        persistence_error: dict[str, object] = {
+            "description": "The data store is temporarily unavailable.",
+            "content": {
+                "application/problem+json": {
+                    "schema": Problem.model_json_schema(mode="serialization")
+                }
+            },
+        }
 
         @app.post(
             "/v1/jobs/manual",
@@ -273,6 +300,7 @@ def create_http_app(
                 403: {"model": Problem, "description": "Missing jobs:write scope"},
                 409: {"model": Problem, "description": "Idempotency key conflict"},
                 422: {"model": Problem, "description": "Invalid request body"},
+                503: persistence_error,
             },
             tags=["Jobs"],
         )
@@ -317,6 +345,7 @@ def create_http_app(
                     401: {"model": Problem, "description": "Unauthenticated"},
                     403: {"model": Problem, "description": "Missing jobs:read scope"},
                     422: {"model": Problem, "description": "Invalid pagination"},
+                    503: persistence_error,
                 },
                 tags=["Jobs"],
             )
@@ -341,6 +370,7 @@ def create_http_app(
                     403: {"model": Problem, "description": "Missing jobs:read scope"},
                     404: {"model": Problem, "description": "Opportunity not found"},
                     422: {"model": Problem, "description": "Invalid opportunity identifier"},
+                    503: persistence_error,
                 },
                 tags=["Jobs"],
             )
@@ -368,6 +398,7 @@ def create_http_app(
                     401: {"model": Problem, "description": "Unauthenticated"},
                     403: {"model": Problem, "description": "Missing discovery:write scope"},
                     422: {"model": Problem, "description": "Invalid profile event"},
+                    503: persistence_error,
                 },
                 tags=["Discovery"],
             )
@@ -398,8 +429,8 @@ def create_http_app(
                     409: {"model": Problem, "description": "Idempotency conflict"},
                     422: {"model": Problem, "description": "Invalid scheduled command"},
                     503: {
-                        "model": Problem,
-                        "description": "Discovery source temporarily unavailable",
+                        **persistence_error,
+                        "description": "Discovery source or data store temporarily unavailable",
                     },
                 },
                 tags=["Discovery"],
