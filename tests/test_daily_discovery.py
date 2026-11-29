@@ -313,6 +313,7 @@ def test_postgresql_discovery_feed_continues_after_backfill_and_concurrent_repla
     group_id = uuid4()
     ready = Barrier(2, timeout=10)
     repository = SqlAlchemyDiscoveryRepository(engine)
+    schema_upgraded = False
 
     def observe(version: int) -> ObservationResult:
         return repository.observe_and_enqueue(
@@ -372,6 +373,7 @@ def test_postgresql_discovery_feed_continues_after_backfill_and_concurrent_repla
                 },
             )
         assert migrations.apply_pending().is_complete
+        schema_upgraded = True
         (historical,) = repository.list_discovered_versions(owner, after=0, limit=10)
         assert historical.position == 1
         assert historical.event == old_event
@@ -393,8 +395,24 @@ def test_postgresql_discovery_feed_continues_after_backfill_and_concurrent_repla
         assert resumed.event.opportunity_id == updated.opportunity.opportunity_id
         assert repository.list_discovered_versions(owner, after=3, limit=10) == ()
     finally:
-        migrations.rollback_all()
-        migrations.dispose()
+        try:
+            if schema_upgraded:
+                # Earlier schemas only accept manual records. Remove this test's discovered rows.
+                with engine.begin() as connection:
+                    connection.execute(
+                        text(
+                            "DELETE FROM discovery_observations WHERE current_opportunity_id IN "
+                            "(SELECT id FROM job_records WHERE group_id = :group_id)"
+                        ),
+                        {"group_id": group_id},
+                    )
+                    connection.execute(
+                        text("DELETE FROM job_records WHERE group_id = :group_id"),
+                        {"group_id": group_id},
+                    )
+            migrations.rollback_all()
+        finally:
+            migrations.dispose()
 
 
 def test_daily_discovery_groups_signatures_and_versions_only_material_changes() -> None:
