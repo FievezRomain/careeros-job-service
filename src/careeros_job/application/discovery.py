@@ -155,6 +155,16 @@ class DiscoveredVersionEvent(DiscoveryModel):
     source_external_id: str
 
 
+class DiscoveredVersionEventItem(DiscoveryModel):
+    position: int = Field(ge=1)
+    event: DiscoveredVersionEvent
+
+
+class DiscoveredVersionEventPage(DiscoveryModel):
+    items: tuple[DiscoveredVersionEventItem, ...]
+    next_after: int | None = Field(ge=1)
+
+
 class DiscoveryRunResult(DiscoveryModel):
     replayed: bool = False
     eligible_searches: int = 0
@@ -213,6 +223,12 @@ class SearchProjectionRepository(Protocol):
     ) -> ObservationResult: ...
 
 
+class DiscoveredVersionEventReader(Protocol):
+    def list_discovered_versions(
+        self, owner: OpportunityOwner, after: int, limit: int
+    ) -> tuple[DiscoveredVersionEventItem, ...]: ...
+
+
 class SourceRegistry(Protocol):
     def sources(self, signature: SearchSignature) -> tuple[SourceDefinition, ...]: ...
 
@@ -258,6 +274,24 @@ class SynchronizeSearchSnapshot:
         if "discovery:write" not in account.scopes:
             raise PermissionDenied
         return self._repository.synchronize(event)
+
+
+class ReadDiscoveredVersions:
+    def __init__(self, reader: DiscoveredVersionEventReader) -> None:
+        self._reader = reader
+
+    def execute(
+        self, account: AccountContext, after: int, limit: int
+    ) -> DiscoveredVersionEventPage:
+        if "jobs:match-events:read" not in account.scopes:
+            raise PermissionDenied
+        owner = OpportunityOwner(account_id=account.account_id, tenant_id=account.tenant_id)
+        rows = self._reader.list_discovered_versions(owner, after, limit + 1)
+        items = rows[:limit]
+        return DiscoveredVersionEventPage(
+            items=items,
+            next_after=items[-1].position if len(rows) > limit else None,
+        )
 
 
 class RunDailyDiscovery:

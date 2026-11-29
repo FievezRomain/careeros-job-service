@@ -150,7 +150,6 @@ def test_http_startup_fails_closed_when_migrations_are_incomplete() -> None:
     assert shutdown_calls == [True]
 
 
-@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="isolated PostgreSQL unavailable")
 def test_startup_redacts_persistence_failure() -> None:
     migrations = Mock()
     migrations.apply_pending.side_effect = OperationalError(
@@ -165,6 +164,7 @@ def test_startup_redacts_persistence_failure() -> None:
     assert "synthetic-" not in "".join(format_exception(raised.value))
 
 
+@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="isolated PostgreSQL unavailable")
 def test_postgresql_migration_upgrade_verification_and_rollback() -> None:
     database_url = os.environ["TEST_DATABASE_URL"]
     runner = PostgresMigrationRunner.from_url(database_url)

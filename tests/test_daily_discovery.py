@@ -1,18 +1,28 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
+from pathlib import Path
+from shutil import copyfile
+from threading import Barrier
 from typing import Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from careeros_job.adapters.http import create_http_app
+from careeros_job.adapters.postgresql.discovery import SqlAlchemyDiscoveryRepository
+from careeros_job.adapters.postgresql.engine import create_database_engine
+from careeros_job.adapters.postgresql.migrations.runner import PostgresMigrationRunner
 from careeros_job.adapters.sources.greenhouse import (
     GreenhouseGateway,
     TransportResponse,
 )
 from careeros_job.application.discovery import (
     DiscoveredOpportunity,
+    DiscoveredVersionEvent,
     DiscoveryRunCommand,
     DiscoveryRunResult,
     ObservationResult,
@@ -269,6 +279,122 @@ def event(
 
 def account(*scopes: str) -> AccountContext:
     return AccountContext(account_id=ACCOUNT_A, tenant_id=TENANT_ID, scopes=scopes)
+
+
+@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="isolated PostgreSQL unavailable")
+def test_postgresql_discovery_feed_continues_after_backfill_and_concurrent_replay(
+    tmp_path: Path,
+) -> None:
+    engine = create_database_engine(os.environ["TEST_DATABASE_URL"])
+    migrations = PostgresMigrationRunner(engine)
+    versions = (
+        Path(__file__).resolve().parents[1]
+        / "src/careeros_job/adapters/postgresql/migrations/versions"
+    )
+    for script in versions.glob("*.sql"):
+        if script.stem < "20261129_0006_discovery_event_positions":
+            copyfile(script, tmp_path / script.name)
+    legacy_migrations = PostgresMigrationRunner(engine, tmp_path)
+    owner = OpportunityOwner(account_id=ACCOUNT_A, tenant_id=TENANT_ID)
+    snapshot = event(ACCOUNT_A)
+    old_event = DiscoveredVersionEvent(
+        event_id=uuid4(),
+        occurred_at=snapshot.occurred_at,
+        correlation_id="legacy-discovery",
+        tenant_id=owner.tenant_id,
+        account_id=owner.account_id,
+        criteria_version_id=snapshot.criteria_version_id,
+        opportunity_id=uuid4(),
+        opportunity_version=1,
+        source_id=SOURCE.source_id,
+        source_external_id="legacy",
+    )
+    candidate = MutableGateway().collect(SOURCE, SIGNATURE, SourceCheckpoint()).items[0]
+    group_id = uuid4()
+    ready = Barrier(2, timeout=10)
+    repository = SqlAlchemyDiscoveryRepository(engine)
+
+    def observe(version: int) -> ObservationResult:
+        return repository.observe_and_enqueue(
+            owner,
+            SOURCE,
+            candidate.model_copy(update={"description": f"Synthetic version {version}"}),
+            opportunity_id=uuid4(),
+            group_id=group_id,
+            material_hash=str(version) * 64,
+            grouping_key="a" * 64,
+            observed_at=candidate.observed_at,
+            event_id=uuid4(),
+            correlation_id="synthetic-discovery",
+            criteria_version_id=snapshot.criteria_version_id,
+        )
+
+    def concurrent_observation() -> ObservationResult:
+        ready.wait()
+        return observe(1)
+
+    try:
+        migrations.rollback_all()
+        assert legacy_migrations.apply_pending().is_complete
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO discovery_search_projections "
+                    "(tenant_id, account_id, event_id, occurred_at, criteria_version_id, state, "
+                    "schedule_json, signature_json) VALUES "
+                    "(:tenant, :account, :event_id, :occurred_at, :criteria, 'active', "
+                    "CAST(:schedule AS jsonb), CAST(:signature AS jsonb))"
+                ),
+                {
+                    "tenant": str(owner.tenant_id),
+                    "account": str(owner.account_id),
+                    "event_id": snapshot.event_id,
+                    "occurred_at": snapshot.occurred_at,
+                    "criteria": snapshot.criteria_version_id,
+                    "schedule": snapshot.schedule.model_dump_json(by_alias=True),
+                    "signature": snapshot.search_signature.model_dump_json(by_alias=True),
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO discovery_outbox "
+                    "(event_id, event_type, schema_version, occurred_at, correlation_id, payload) "
+                    "VALUES (:id, :type, :version, :occurred_at, :correlation, "
+                    "CAST(:payload AS jsonb))"
+                ),
+                {
+                    "id": old_event.event_id,
+                    "type": old_event.event_type,
+                    "version": old_event.schema_version,
+                    "occurred_at": old_event.occurred_at,
+                    "correlation": old_event.correlation_id,
+                    "payload": old_event.model_dump_json(by_alias=True),
+                },
+            )
+        assert migrations.apply_pending().is_complete
+        (historical,) = repository.list_discovered_versions(owner, after=0, limit=10)
+        assert historical.position == 1
+        assert historical.event == old_event
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(concurrent_observation)
+            second = pool.submit(concurrent_observation)
+            results = [first.result(timeout=15), second.result(timeout=15)]
+        assert sorted(result.outcome for result in results) == ["created", "unchanged"]
+        (created,) = repository.list_discovered_versions(owner, after=1, limit=10)
+        assert created.position == 2
+        assert created.event.opportunity_id == results[0].opportunity.opportunity_id
+
+        updated = observe(2)
+        assert updated.outcome == "changed"
+        (resumed,) = repository.list_discovered_versions(owner, after=2, limit=10)
+        assert resumed.position == 3
+        assert resumed.event.opportunity_version == 2
+        assert resumed.event.opportunity_id == updated.opportunity.opportunity_id
+        assert repository.list_discovered_versions(owner, after=3, limit=10) == ()
+    finally:
+        migrations.rollback_all()
+        migrations.dispose()
 
 
 def test_daily_discovery_groups_signatures_and_versions_only_material_changes() -> None:

@@ -22,6 +22,12 @@ Normalized job records, source provenance and freshness metadata.
 - `POST /v1/internal/discovery/runs` requires `discovery:run`, a correlation identifier and
   an idempotency key. It selects active snapshots inside their own IANA-timezone window,
   runs at most once per local day and shares collection only for identical signature IDs.
+- `GET /v1/internal/job/match-events` requires `jobs:match-events:read`. It returns
+  committed discovery events for the verified account and tenant in ascending position
+  order. Start at `after=0` and persist the position of each successfully handled event.
+  Consumers can replay from an earlier position and deduplicate by event ID. The feed
+  contains opportunity references, while full offer evidence is available through the
+  owned opportunity API.
 
 ## Contract rules
 
@@ -55,6 +61,10 @@ Normalized job records, source provenance and freshness metadata.
   content updates `lastSeenAt` only; changed content creates a new immutable normalized
   opportunity version and a transactional `job.opportunity-version-discovered.v1` outbox
   event. Consumers are idempotent under at-least-once delivery.
+- The discovery writer locks the search projection while allocating the next position.
+  Migration `20261129_0006` orders existing events by timestamp and event ID per owner.
+  Stop older Job writer instances before startup applies this migration because those
+  instances insert outbox rows without positions.
 - Automation owns bounded retries, exponential backoff and dead-letter routing around the
   idempotent run command. Failed run claims are retryable; completed claims replay safely.
 

@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import JSON, Date, DateTime, Engine, String, Uuid, select
+from sqlalchemy import JSON, BigInteger, Date, DateTime, Engine, Index, String, Uuid, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 
@@ -13,6 +13,7 @@ from careeros_job.adapters.postgresql.repository import Base, JobRecordRow, _opp
 from careeros_job.application.discovery import (
     DiscoveredOpportunity,
     DiscoveredVersionEvent,
+    DiscoveredVersionEventItem,
     DiscoveryRunResult,
     ObservationResult,
     SearchProjection,
@@ -37,6 +38,9 @@ class SearchProjectionRow(Base):
     schedule_json: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
     signature_json: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
     last_run_local_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    match_event_position: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text("0")
+    )
 
 
 class DiscoveryRunRow(Base):
@@ -74,8 +78,16 @@ class DiscoveryObservationRow(Base):
 
 class DiscoveryOutboxRow(Base):
     __tablename__ = "discovery_outbox"
+    __table_args__ = (
+        Index(
+            "ux_discovery_outbox_owner_position", "tenant_id", "account_id", "position", unique=True
+        ),
+    )
 
     event_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    account_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    position: Mapped[int] = mapped_column(BigInteger, nullable=False)
     event_type: Mapped[str] = mapped_column(String(120), nullable=False)
     schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -104,6 +116,28 @@ def _projection(row: SearchProjectionRow) -> SearchProjection:
 class SqlAlchemyDiscoveryRepository:
     def __init__(self, engine: Engine) -> None:
         self._sessions = sessionmaker(engine, expire_on_commit=False)
+
+    def list_discovered_versions(
+        self, owner: OpportunityOwner, after: int, limit: int
+    ) -> tuple[DiscoveredVersionEventItem, ...]:
+        query = (
+            select(DiscoveryOutboxRow)
+            .where(
+                DiscoveryOutboxRow.tenant_id == str(owner.tenant_id),
+                DiscoveryOutboxRow.account_id == str(owner.account_id),
+                DiscoveryOutboxRow.position > after,
+            )
+            .order_by(DiscoveryOutboxRow.position)
+            .limit(limit)
+        )
+        with self._sessions() as session:
+            return tuple(
+                DiscoveredVersionEventItem(
+                    position=row.position,
+                    event=DiscoveredVersionEvent.model_validate(row.payload),
+                )
+                for row in session.scalars(query)
+            )
 
     def synchronize(self, event: SearchSnapshotEvent) -> bool:
         key = {"tenant_id": str(event.tenant_id), "account_id": str(event.account_id)}
@@ -233,13 +267,20 @@ class SqlAlchemyDiscoveryRepository:
         correlation_id: str,
         criteria_version_id: UUID,
     ) -> ObservationResult:
-        key = {
+        owner_key = {
             "tenant_id": str(owner.tenant_id),
             "account_id": str(owner.account_id),
+        }
+        key = {
+            **owner_key,
             "source_id": source.source_id,
             "external_id": candidate.external_id,
         }
         with self._sessions.begin() as session:
+            # Keep feed positions in commit order and serialize observations for the same owner.
+            projection = session.get(SearchProjectionRow, owner_key, with_for_update=True)
+            if projection is None:
+                raise RuntimeError("discovery observation requires a search projection")
             observation = session.get(DiscoveryObservationRow, key)
             previous = (
                 session.get(JobRecordRow, observation.current_opportunity_id)
@@ -314,9 +355,12 @@ class SqlAlchemyDiscoveryRepository:
                 source_id=source.source_id,
                 source_external_id=candidate.external_id,
             )
+            projection.match_event_position += 1
             session.add(
                 DiscoveryOutboxRow(
                     event_id=event.event_id,
+                    **owner_key,
+                    position=projection.match_event_position,
                     event_type=event.event_type,
                     schema_version=event.schema_version,
                     occurred_at=event.occurred_at,

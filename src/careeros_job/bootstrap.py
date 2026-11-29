@@ -20,6 +20,7 @@ from careeros_job.adapters.sources.greenhouse import (
 )
 from careeros_job.adapters.sources.open_web import DiscoverySources, OpenWebGateway
 from careeros_job.application.discovery import (
+    ReadDiscoveredVersions,
     RunDailyDiscovery,
     SourceDefinition,
     SynchronizeSearchSnapshot,
@@ -120,6 +121,7 @@ def create_application() -> FastAPI:
         StartService(migrations),
         capture_manual=capture_manual,
         query_catalog=QueryOpportunityCatalog(opportunities),
+        read_discovered_versions=ReadDiscoveredVersions(discovery),
         synchronize_search=SynchronizeSearchSnapshot(discovery),
         run_discovery=RunDailyDiscovery(
             discovery,
