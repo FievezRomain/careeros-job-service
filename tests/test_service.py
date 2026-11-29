@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
 from careeros_job.adapters.http import JsonFormatter, create_http_app
+from careeros_job.adapters.postgresql.engine import create_database_engine
 from careeros_job.adapters.postgresql.migrations.runner import (
     DatabaseSettings,
     PostgresMigrationRunner,
@@ -60,6 +61,24 @@ def test_startup_refuses_incomplete_migration_heads() -> None:
 
     with pytest.raises(MigrationHeadsIncomplete):
         StartService(migrations).execute()
+
+
+def test_engine_omits_bind_values_from_sql_logs(caplog: pytest.LogCaptureFixture) -> None:
+    marker = "synthetic-private-value"
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger="sqlalchemy.engine"),
+            engine.connect() as connection,
+        ):
+            assert (
+                connection.execute(text("SELECT :value"), {"value": marker}).scalar_one() == marker
+            )
+
+        assert "SELECT ?" in caplog.text
+        assert marker not in caplog.text
+    finally:
+        engine.dispose()
 
 
 def test_database_settings_require_postgresql_and_redact_credentials() -> None:

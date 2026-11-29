@@ -3,8 +3,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, text
 
+from careeros_job.adapters.postgresql.engine import create_database_engine
 from careeros_job.application.startup import MigrationState
 
 _UP_MARKER = "-- migrate:up"
@@ -46,7 +47,7 @@ class PostgresMigrationRunner:
 
     @classmethod
     def from_url(cls, database_url: str) -> PostgresMigrationRunner:
-        return cls(create_engine(database_url, pool_pre_ping=True, hide_parameters=True))
+        return cls(create_database_engine(database_url))
 
     def _scripts(self) -> tuple[MigrationScript, ...]:
         scripts: list[MigrationScript] = []
