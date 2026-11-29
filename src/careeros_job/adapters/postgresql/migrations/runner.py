@@ -46,7 +46,7 @@ class PostgresMigrationRunner:
 
     @classmethod
     def from_url(cls, database_url: str) -> PostgresMigrationRunner:
-        return cls(create_engine(database_url, pool_pre_ping=True))
+        return cls(create_engine(database_url, pool_pre_ping=True, hide_parameters=True))
 
     def _scripts(self) -> tuple[MigrationScript, ...]:
         scripts: list[MigrationScript] = []
