@@ -62,9 +62,6 @@ Normalized job records, source provenance and freshness metadata.
   opportunity version and a transactional `job.opportunity-version-discovered.v1` outbox
   event. Consumers are idempotent under at-least-once delivery.
 - The discovery writer locks the search projection while allocating the next position.
-  Migration `20261129_0006` orders existing events by timestamp and event ID per owner.
-  Stop older Job writer instances before startup applies this migration because those
-  instances insert outbox rows without positions.
 - Automation owns bounded retries, exponential backoff and dead-letter routing around the
   idempotent run command. Failed run claims are retryable; completed claims replay safely.
 
