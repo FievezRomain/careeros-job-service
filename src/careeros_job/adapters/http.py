@@ -26,10 +26,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from careeros_job.application.discovery import (
+    DiscoveredVersionEventPage,
     DiscoveryIdempotencyConflict,
     DiscoveryRunCommand,
     DiscoveryRunResult,
     DiscoverySourceUnavailable,
+    ReadDiscoveredVersions,
     RunDailyDiscovery,
     SearchSnapshotEvent,
     SynchronizeSearchSnapshot,
@@ -149,6 +151,7 @@ def create_http_app(
     query_catalog: QueryOpportunityCatalog | None = None,
     synchronize_search: SynchronizeSearchSnapshot | None = None,
     run_discovery: RunDailyDiscovery | None = None,
+    read_discovered_versions: ReadDiscoveredVersions | None = None,
     token_verifier: TokenVerifier | None = None,
     shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
@@ -388,6 +391,42 @@ def create_http_app(
                         "Opportunity not found",
                         "The opportunity does not exist or is not owned by this account.",
                     ) from None
+
+        if read_discovered_versions is not None:
+
+            @app.get(
+                "/v1/internal/job/match-events",
+                response_model=DiscoveredVersionEventPage,
+                responses={
+                    200: {
+                        "headers": {
+                            "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}
+                        }
+                    },
+                    401: {"model": Problem, "description": "Unauthenticated"},
+                    403: {"model": Problem, "description": "Missing jobs:match-events:read scope"},
+                    422: {"model": Problem, "description": "Invalid feed cursor or page size"},
+                    503: persistence_error,
+                },
+                tags=["Discovery"],
+            )
+            def read_match_events(
+                account: Account,
+                response: Response,
+                after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+                limit: Annotated[int, Query(ge=1, le=100)] = 50,
+            ) -> DiscoveredVersionEventPage:
+                try:
+                    result = read_discovered_versions.execute(account, after, limit)
+                except PermissionDenied:
+                    raise _http_error(
+                        403,
+                        "FORBIDDEN",
+                        "Forbidden",
+                        "The jobs:match-events:read scope is required.",
+                    ) from None
+                response.headers["Cache-Control"] = "no-store"
+                return result
 
         if synchronize_search is not None:
 

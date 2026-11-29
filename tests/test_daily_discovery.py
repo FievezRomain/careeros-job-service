@@ -1,12 +1,19 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
+from threading import Barrier
 from typing import Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from careeros_job.adapters.http import create_http_app
+from careeros_job.adapters.postgresql.discovery import SqlAlchemyDiscoveryRepository
+from careeros_job.adapters.postgresql.engine import create_database_engine
+from careeros_job.adapters.postgresql.migrations.runner import PostgresMigrationRunner
 from careeros_job.adapters.sources.greenhouse import (
     GreenhouseGateway,
     TransportResponse,
@@ -269,6 +276,81 @@ def event(
 
 def account(*scopes: str) -> AccountContext:
     return AccountContext(account_id=ACCOUNT_A, tenant_id=TENANT_ID, scopes=scopes)
+
+
+@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="isolated PostgreSQL unavailable")
+def test_postgresql_discovery_feed_resumes_after_concurrent_replay_and_material_change() -> None:
+    engine = create_database_engine(os.environ["TEST_DATABASE_URL"])
+    migrations = PostgresMigrationRunner(engine)
+    owner = OpportunityOwner(account_id=ACCOUNT_A, tenant_id=TENANT_ID)
+    snapshot = event(ACCOUNT_A)
+    candidate = MutableGateway().collect(SOURCE, SIGNATURE, SourceCheckpoint()).items[0]
+    group_id = uuid4()
+    ready = Barrier(2, timeout=10)
+    repository = SqlAlchemyDiscoveryRepository(engine)
+    schema_upgraded = False
+
+    def observe(version: int) -> ObservationResult:
+        return repository.observe_and_enqueue(
+            owner,
+            SOURCE,
+            candidate.model_copy(update={"description": f"Synthetic version {version}"}),
+            opportunity_id=uuid4(),
+            group_id=group_id,
+            material_hash=str(version) * 64,
+            grouping_key="a" * 64,
+            observed_at=candidate.observed_at,
+            event_id=uuid4(),
+            correlation_id="synthetic-discovery",
+            criteria_version_id=snapshot.criteria_version_id,
+        )
+
+    def concurrent_observation() -> ObservationResult:
+        ready.wait()
+        return observe(1)
+
+    try:
+        migrations.rollback_all()
+        assert migrations.apply_pending().is_complete
+        schema_upgraded = True
+        assert repository.synchronize(snapshot)
+        assert repository.list_discovered_versions(owner, after=0, limit=10) == ()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(concurrent_observation)
+            second = pool.submit(concurrent_observation)
+            results = [first.result(timeout=15), second.result(timeout=15)]
+        assert sorted(result.outcome for result in results) == ["created", "unchanged"]
+        (created,) = repository.list_discovered_versions(owner, after=0, limit=10)
+        assert created.position == 1
+        assert created.event.opportunity_id == results[0].opportunity.opportunity_id
+
+        updated = observe(2)
+        assert updated.outcome == "changed"
+        (resumed,) = repository.list_discovered_versions(owner, after=created.position, limit=10)
+        assert resumed.position == 2
+        assert resumed.event.opportunity_version == 2
+        assert resumed.event.opportunity_id == updated.opportunity.opportunity_id
+        assert repository.list_discovered_versions(owner, after=resumed.position, limit=10) == ()
+    finally:
+        try:
+            if schema_upgraded:
+                # Earlier schemas only accept manual records. Remove this test's discovered rows.
+                with engine.begin() as connection:
+                    connection.execute(
+                        text(
+                            "DELETE FROM discovery_observations WHERE current_opportunity_id IN "
+                            "(SELECT id FROM job_records WHERE group_id = :group_id)"
+                        ),
+                        {"group_id": group_id},
+                    )
+                    connection.execute(
+                        text("DELETE FROM job_records WHERE group_id = :group_id"),
+                        {"group_id": group_id},
+                    )
+            migrations.rollback_all()
+        finally:
+            migrations.dispose()
 
 
 def test_daily_discovery_groups_signatures_and_versions_only_material_changes() -> None:

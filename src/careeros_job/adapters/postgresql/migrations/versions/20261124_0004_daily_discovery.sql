@@ -18,6 +18,7 @@ CREATE TABLE discovery_search_projections (
     schedule_json JSONB NOT NULL,
     signature_json JSONB NOT NULL,
     last_run_local_date DATE,
+    match_event_position BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, account_id)
 );
 
@@ -52,6 +53,9 @@ CREATE TABLE discovery_observations (
 
 CREATE TABLE discovery_outbox (
     event_id UUID PRIMARY KEY,
+    tenant_id VARCHAR(36) NOT NULL,
+    account_id VARCHAR(36) NOT NULL,
+    position BIGINT NOT NULL,
     event_type VARCHAR(120) NOT NULL,
     schema_version VARCHAR(16) NOT NULL,
     occurred_at TIMESTAMPTZ NOT NULL,
@@ -62,10 +66,13 @@ CREATE TABLE discovery_outbox (
 
 CREATE INDEX ix_discovery_outbox_unpublished
     ON discovery_outbox (occurred_at) WHERE published_at IS NULL;
+CREATE UNIQUE INDEX ux_discovery_outbox_owner_position
+    ON discovery_outbox (tenant_id, account_id, position);
 CREATE INDEX ix_discovery_projection_state
     ON discovery_search_projections (state, last_run_local_date);
 -- migrate:down
 DROP INDEX ix_discovery_projection_state;
+DROP INDEX ux_discovery_outbox_owner_position;
 DROP INDEX ix_discovery_outbox_unpublished;
 DROP TABLE discovery_outbox;
 DROP TABLE discovery_observations;
