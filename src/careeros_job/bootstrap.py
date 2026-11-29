@@ -5,10 +5,10 @@ import httpx2
 from fastapi import FastAPI
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import SettingsConfigDict
-from sqlalchemy import create_engine
 
 from careeros_job.adapters.http import JwtTokenVerifier, SigningKeyResolver, create_http_app
 from careeros_job.adapters.postgresql.discovery import SqlAlchemyDiscoveryRepository
+from careeros_job.adapters.postgresql.engine import create_database_engine
 from careeros_job.adapters.postgresql.migrations.runner import (
     DatabaseSettings,
     PostgresMigrationRunner,
@@ -78,7 +78,7 @@ class Uuid4Factory:
 def create_application() -> FastAPI:
     settings = ServiceSettings()
     database_url = settings.database_url.get_secret_value()
-    engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
+    engine = create_database_engine(database_url)
     migrations = PostgresMigrationRunner(engine)
     opportunities = SqlAlchemyOpportunityRepository(engine)
     discovery = SqlAlchemyDiscoveryRepository(engine)
