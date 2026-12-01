@@ -16,6 +16,9 @@ Normalized job records, source provenance and freshness metadata.
 - `POST /v1/jobs/manual` records one owned opportunity from explicit user input. It requires a valid bearer token, the `jobs:write` scope and an `Idempotency-Key`.
 - `GET /v1/jobs?page=<n>&pageSize=<n>` returns only the authenticated owner's latest opportunity version per group and requires `jobs:read`.
 - `GET /v1/jobs/{opportunityId}` returns one owned immutable version. A missing or differently owned identifier is reported as not found.
+- `GET /v1/jobs/export` requires `jobs:read` and pages over all owned immutable
+  opportunity versions, including previous versions. Pass `nextAfter` as
+  `after` to continue until the cursor is null. Each page uses `Cache-Control: no-store`.
 - `POST /v1/internal/discovery/search-snapshots` consumes the versioned
   `profile.match-relevant-change.v1` projection and requires the internal `discovery:write`
   scope. Older or duplicate events do not replace the current projection.

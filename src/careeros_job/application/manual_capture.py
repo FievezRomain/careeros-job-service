@@ -67,6 +67,10 @@ class OpportunityRepository(Protocol):
         self, owner: OpportunityOwner, *, offset: int, limit: int
     ) -> tuple[tuple[Opportunity, ...], int]: ...
 
+    def list_versions(
+        self, owner: OpportunityOwner, *, after: UUID | None, limit: int
+    ) -> tuple[Opportunity, ...]: ...
+
 
 class ManualCaptureResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -94,6 +98,13 @@ class OpportunityPage(BaseModel):
     page: int = Field(ge=1)
     page_size: int = Field(alias="pageSize", ge=1, le=100)
     total: int = Field(ge=0)
+
+
+class OpportunityExportPage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    items: tuple[Opportunity, ...]
+    next_after: UUID | None = Field(alias="nextAfter")
 
 
 def _digest(value: str) -> str:
@@ -194,6 +205,15 @@ class QueryOpportunityCatalog:
             self._owner(account), offset=(page - 1) * page_size, limit=page_size
         )
         return OpportunityPage(items=items, page=page, page_size=page_size, total=total)
+
+    def export(
+        self, account: AccountContext, after: UUID | None, limit: int
+    ) -> OpportunityExportPage:
+        rows = self._repository.list_versions(self._owner(account), after=after, limit=limit + 1)
+        items = rows[:limit]
+        return OpportunityExportPage(
+            items=items, next_after=items[-1].opportunity_id if len(rows) > limit else None
+        )
 
     def get(self, account: AccountContext, opportunity_id: UUID) -> Opportunity:
         opportunity = self._repository.get(self._owner(account), opportunity_id)

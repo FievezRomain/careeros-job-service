@@ -157,6 +157,16 @@ class MemoryRepository:
         ordered.reverse()
         return tuple(ordered[offset : offset + limit]), len(ordered)
 
+    def list_versions(
+        self, owner: OpportunityOwner, *, after: UUID | None, limit: int
+    ) -> tuple[Opportunity, ...]:
+        owned = (
+            record
+            for record_owner, _, _, record in self.records
+            if record_owner == owner and (after is None or record.opportunity_id > after)
+        )
+        return tuple(sorted(owned, key=lambda record: record.opportunity_id)[:limit])
+
 
 class StaticVerifier:
     def __init__(

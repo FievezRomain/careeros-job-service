@@ -347,6 +347,19 @@ class SqlAlchemyOpportunityRepository:
             )
             return _opportunity(row) if row is not None else None
 
+    def list_versions(
+        self, owner: OpportunityOwner, *, after: UUID | None, limit: int
+    ) -> tuple[Opportunity, ...]:
+        statement = select(JobRecordRow).where(
+            JobRecordRow.tenant_id == str(owner.tenant_id),
+            JobRecordRow.owner_id == str(owner.account_id),
+        )
+        if after is not None:
+            statement = statement.where(JobRecordRow.id > after)
+        with self._sessions() as session:
+            rows = session.scalars(statement.order_by(JobRecordRow.id).limit(limit))
+            return tuple(_opportunity(row) for row in rows)
+
     def list_current(
         self, owner: OpportunityOwner, *, offset: int, limit: int
     ) -> tuple[tuple[Opportunity, ...], int]:

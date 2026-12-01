@@ -40,6 +40,7 @@ from careeros_job.application.manual_capture import (
     AccountContext,
     CaptureManualOpportunity,
     IdempotencyKeyConflict,
+    OpportunityExportPage,
     OpportunityNotFound,
     OpportunityPage,
     PermissionDenied,
@@ -363,6 +364,37 @@ def create_http_app(
                     raise _http_error(
                         403, "FORBIDDEN", "Forbidden", "The jobs:read scope is required."
                     ) from None
+
+            @app.get(
+                "/v1/jobs/export",
+                response_model=OpportunityExportPage,
+                responses={
+                    200: {
+                        "headers": {
+                            "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}
+                        }
+                    },
+                    401: {"model": Problem, "description": "Unauthenticated"},
+                    403: {"model": Problem, "description": "Missing jobs:read scope"},
+                    422: {"model": Problem, "description": "Invalid pagination"},
+                    503: persistence_error,
+                },
+                tags=["Jobs"],
+            )
+            def export_jobs(
+                account: Account,
+                response: Response,
+                after: UUID | None = None,
+                limit: Annotated[int, Query(ge=1, le=100)] = 100,
+            ) -> OpportunityExportPage:
+                try:
+                    result = query_catalog.export(account, after, limit)
+                except PermissionDenied:
+                    raise _http_error(
+                        403, "FORBIDDEN", "Forbidden", "The jobs:read scope is required."
+                    ) from None
+                response.headers["Cache-Control"] = "no-store"
+                return result
 
             @app.get(
                 "/v1/jobs/{opportunity_id}",
