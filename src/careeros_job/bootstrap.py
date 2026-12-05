@@ -20,6 +20,7 @@ from careeros_job.adapters.sources.greenhouse import (
 )
 from careeros_job.adapters.sources.open_web import DiscoverySources, OpenWebGateway
 from careeros_job.application.discovery import (
+    ReadDiscoveredVersionEvidence,
     ReadDiscoveredVersions,
     RunDailyDiscovery,
     SourceDefinition,
@@ -49,6 +50,7 @@ class ServiceSettings(DatabaseSettings):
     greenhouse_boards: tuple[GreenhouseBoardSettings, ...] = ()
     ai_gateway_url: AnyHttpUrl | None = None
     ai_gateway_token: SecretStr | None = None
+    matching_worker_client_id: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_web_configuration(self) -> ServiceSettings:
@@ -122,6 +124,11 @@ def create_application() -> FastAPI:
         capture_manual=capture_manual,
         query_catalog=QueryOpportunityCatalog(opportunities),
         read_discovered_versions=ReadDiscoveredVersions(discovery),
+        read_discovered_evidence=(
+            ReadDiscoveredVersionEvidence(discovery, settings.matching_worker_client_id)
+            if settings.matching_worker_client_id is not None
+            else None
+        ),
         synchronize_search=SynchronizeSearchSnapshot(discovery),
         run_discovery=RunDailyDiscovery(
             discovery,

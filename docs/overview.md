@@ -4,6 +4,14 @@
 
 Ingest, normalize, deduplicate and manage job opportunities.
 
+`GET /v1/internal/job/match-events/{event_id}/evidence` returns the event
+position and authorized opportunity version. It is enabled by
+`MATCHING_WORKER_CLIENT_ID`. The signed token must name that client in `azp`,
+have `jobs:match-evidence:read`, and carry the tenant of the stored event. The
+service derives the account from the event and retrieves that account's exact
+opportunity version. Missing and cross-tenant events both return 404. Link-only
+opportunities carry no description and responses disable caching.
+
 ## Data ownership
 
 Normalized job records, source provenance and freshness metadata.

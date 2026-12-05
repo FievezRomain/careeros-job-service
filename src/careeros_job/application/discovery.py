@@ -165,6 +165,16 @@ class DiscoveredVersionEventPage(DiscoveryModel):
     next_after: int | None = Field(ge=1)
 
 
+class DiscoveredVersionEvidence(DiscoveredVersionEventItem):
+    group_id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    employer: str | None = Field(max_length=200)
+    location: str | None = Field(max_length=500)
+    description: str | None = Field(max_length=10_000)
+    source_access: Literal["full_text", "external_to_verify"]
+    status: Literal["active", "saved", "ignored", "expired", "applied"]
+
+
 class DiscoveryRunResult(DiscoveryModel):
     replayed: bool = False
     eligible_searches: int = 0
@@ -227,6 +237,23 @@ class DiscoveredVersionEventReader(Protocol):
     def list_discovered_versions(
         self, owner: OpportunityOwner, after: int, limit: int
     ) -> tuple[DiscoveredVersionEventItem, ...]: ...
+
+
+class DiscoveredVersionEvidenceReader(Protocol):
+    def read_evidence(
+        self, tenant_id: UUID, event_id: UUID
+    ) -> DiscoveredVersionEvidence | None: ...
+
+
+class ReadDiscoveredVersionEvidence:
+    def __init__(self, reader: DiscoveredVersionEvidenceReader, client_id: str) -> None:
+        self._reader = reader
+        self._client_id = client_id
+
+    def execute(self, account: AccountContext, event_id: UUID) -> DiscoveredVersionEvidence | None:
+        if account.client_id != self._client_id or "jobs:match-evidence:read" not in account.scopes:
+            raise PermissionDenied
+        return self._reader.read_evidence(account.tenant_id, event_id)
 
 
 class SourceRegistry(Protocol):
