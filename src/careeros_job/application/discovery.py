@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import AbstractContextManager
 from datetime import date, datetime, time
 from typing import Literal, Protocol
 from uuid import UUID
@@ -163,6 +164,31 @@ class DiscoveredVersionEventItem(DiscoveryModel):
 class DiscoveredVersionEventPage(DiscoveryModel):
     items: tuple[DiscoveredVersionEventItem, ...]
     next_after: int | None = Field(ge=1)
+
+
+class DiscoveryEventOutbox(Protocol):
+    def claim(self) -> AbstractContextManager[DiscoveredVersionEventItem | None]:
+        """Claim one event. Mark it published only on successful context exit."""
+        ...
+
+
+class DiscoveryEventPublisher(Protocol):
+    def publish(self, event: DiscoveredVersionEventItem) -> None:
+        """Return after the broker confirms a routed delivery."""
+        ...
+
+
+class PublishNextDiscoveryEvent:
+    def __init__(self, outbox: DiscoveryEventOutbox, publisher: DiscoveryEventPublisher) -> None:
+        self._outbox = outbox
+        self._publisher = publisher
+
+    def execute(self) -> bool:
+        with self._outbox.claim() as event:
+            if event is None:
+                return False
+            self._publisher.publish(event)
+            return True
 
 
 class DiscoveryRunResult(DiscoveryModel):

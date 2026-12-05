@@ -29,6 +29,18 @@ Normalized job records, source provenance and freshness metadata.
   contains opportunity references, while full offer evidence is available through the
   owned opportunity API.
 
+Run the discovery publisher from the Job image with
+`python -m careeros_job.adapters.discovery_event_worker` after the Job API has
+applied its migrations. It uses the service-owned `DATABASE_URL` and
+`JOB_RABBITMQ_URL`. Infrastructure binds the consumer queues to
+`JOB_RABBITMQ_EXCHANGE`, which defaults to `careeros.job`.
+
+The persistent JSON message is the existing discovery event. It routes under
+`job.opportunity-version-discovered.v1`, preserves the event and correlation IDs,
+and includes the integer `careeros-position` header. The publisher marks delivery
+only after a routed broker confirmation. Consumers deduplicate retransmissions
+by event ID. Confirmed rows remain in the owner-bound feed.
+
 ## Contract rules
 
 - APIs and events are versioned.
