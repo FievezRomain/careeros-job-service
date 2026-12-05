@@ -27,10 +27,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from careeros_job.application.discovery import (
     DiscoveredVersionEventPage,
+    DiscoveredVersionEvidence,
     DiscoveryIdempotencyConflict,
     DiscoveryRunCommand,
     DiscoveryRunResult,
     DiscoverySourceUnavailable,
+    ReadDiscoveredVersionEvidence,
     ReadDiscoveredVersions,
     RunDailyDiscovery,
     SearchSnapshotEvent,
@@ -130,6 +132,7 @@ class JwtTokenVerifier:
                     "account_id": claims.get("sub"),
                     "tenant_id": claims.get("tenant_id"),
                     "scopes": scopes,
+                    "client_id": claims.get("azp"),
                 }
             )
         except (PyJWTError, ValidationError, TypeError):
@@ -152,6 +155,7 @@ def create_http_app(
     synchronize_search: SynchronizeSearchSnapshot | None = None,
     run_discovery: RunDailyDiscovery | None = None,
     read_discovered_versions: ReadDiscoveredVersions | None = None,
+    read_discovered_evidence: ReadDiscoveredVersionEvidence | None = None,
     token_verifier: TokenVerifier | None = None,
     shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
@@ -427,6 +431,33 @@ def create_http_app(
                     ) from None
                 response.headers["Cache-Control"] = "no-store"
                 return result
+
+        if read_discovered_evidence is not None:
+
+            @app.get(
+                "/v1/internal/job/match-events/{event_id}/evidence",
+                response_model=DiscoveredVersionEvidence,
+                responses={
+                    401: {"model": Problem, "description": "Unauthenticated"},
+                    403: {"model": Problem, "description": "Matching worker scope required"},
+                    404: {"model": Problem, "description": "Event evidence unavailable"},
+                    503: persistence_error,
+                },
+                tags=["Discovery"],
+            )
+            def read_match_evidence(
+                event_id: UUID, account: Account, response: Response
+            ) -> DiscoveredVersionEvidence:
+                try:
+                    evidence = read_discovered_evidence.execute(account, event_id)
+                except PermissionDenied:
+                    raise _http_error(
+                        403, "FORBIDDEN", "Forbidden", "Matching worker scope required."
+                    ) from None
+                if evidence is None:
+                    raise _http_error(404, "NOT_FOUND", "Not found", "Event evidence unavailable.")
+                response.headers["Cache-Control"] = "no-store"
+                return evidence
 
         if synchronize_search is not None:
 

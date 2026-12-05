@@ -1,6 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
+from pathlib import Path
 from threading import Barrier
 from typing import Literal, cast
 from uuid import UUID, uuid4
@@ -14,6 +15,7 @@ from careeros_job.adapters.http import create_http_app
 from careeros_job.adapters.postgresql.discovery import SqlAlchemyDiscoveryRepository
 from careeros_job.adapters.postgresql.engine import create_database_engine
 from careeros_job.adapters.postgresql.migrations.runner import PostgresMigrationRunner
+from careeros_job.adapters.postgresql.repository import Base
 from careeros_job.adapters.sources.greenhouse import (
     GreenhouseGateway,
     TransportResponse,
@@ -23,6 +25,7 @@ from careeros_job.application.discovery import (
     DiscoveryRunCommand,
     DiscoveryRunResult,
     ObservationResult,
+    ReadDiscoveredVersionEvidence,
     RunDailyDiscovery,
     SearchProjection,
     SearchSchedule,
@@ -445,6 +448,64 @@ class StaticVerifier:
         if token != "automation-token":
             raise TokenValidationError
         return account("discovery:write", "discovery:run")
+
+
+def test_match_evidence_returns_the_original_version_only_to_the_scoped_client(
+    tmp_path: Path,
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'evidence.db'}")
+    Base.metadata.create_all(engine)
+    repository = SqlAlchemyDiscoveryRepository(engine)
+    owner = OpportunityOwner(account_id=ACCOUNT_A, tenant_id=TENANT_ID)
+    snapshot = event(ACCOUNT_A)
+    candidate = MutableGateway().collect(SOURCE, SIGNATURE, SourceCheckpoint()).items[0]
+    assert repository.synchronize(snapshot)
+    first_event = uuid4()
+    for version, event_id in enumerate((first_event, uuid4()), start=1):
+        repository.observe_and_enqueue(
+            owner,
+            SOURCE,
+            candidate.model_copy(update={"description": f"Synthetic evidence {version}"}),
+            opportunity_id=uuid4(),
+            group_id=uuid4(),
+            material_hash=str(version) * 64,
+            grouping_key="a" * 64,
+            observed_at=candidate.observed_at,
+            event_id=event_id,
+            correlation_id="synthetic-evidence",
+            criteria_version_id=snapshot.criteria_version_id,
+        )
+
+    class EvidenceVerifier:
+        def verify(self, token: str) -> AccountContext:
+            return AccountContext(
+                account_id=ACCOUNT_B,
+                tenant_id=uuid4() if token == "other-tenant" else TENANT_ID,
+                client_id="browser" if token == "browser" else "matching-fixture",
+                scopes=() if token == "no-scope" else ("jobs:match-evidence:read",),
+            )
+
+    app = create_http_app(
+        StartService(CompleteMigrations()),
+        capture_manual=object(),  # type: ignore[arg-type]
+        read_discovered_evidence=ReadDiscoveredVersionEvidence(repository, "matching-fixture"),
+        token_verifier=EvidenceVerifier(),
+    )
+    path = f"/v1/internal/job/match-events/{first_event}/evidence"
+    with TestClient(app) as client:
+        assert client.get(path).status_code == 401
+        for token, status in (("browser", 403), ("no-scope", 403), ("other-tenant", 404)):
+            denied = client.get(path, headers={"Authorization": f"Bearer {token}"})
+            assert denied.status_code == status
+        result = client.get(path, headers={"Authorization": "Bearer matching"})
+    assert result.status_code == 200
+    assert result.headers["Cache-Control"] == "no-store"
+    assert result.json()["description"] == "Synthetic evidence 1"
+    assert result.json()["position"] == 1
+    assert result.json()["event"]["opportunityVersion"] == 1
+    assert result.json()["event"]["accountId"] == str(ACCOUNT_A)
+    assert "source" not in result.json()
+    engine.dispose()
 
 
 def test_internal_http_contract_accepts_profile_events_and_idempotent_runs() -> None:

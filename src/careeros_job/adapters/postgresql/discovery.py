@@ -14,6 +14,7 @@ from careeros_job.application.discovery import (
     DiscoveredOpportunity,
     DiscoveredVersionEvent,
     DiscoveredVersionEventItem,
+    DiscoveredVersionEvidence,
     DiscoveryRunResult,
     ObservationResult,
     SearchProjection,
@@ -137,6 +138,48 @@ class SqlAlchemyDiscoveryRepository:
                     event=DiscoveredVersionEvent.model_validate(row.payload),
                 )
                 for row in session.scalars(query)
+            )
+
+    def read_evidence(self, tenant_id: UUID, event_id: UUID) -> DiscoveredVersionEvidence | None:
+        with self._sessions() as session:
+            item = session.scalar(
+                select(DiscoveryOutboxRow).where(
+                    DiscoveryOutboxRow.event_id == event_id,
+                    DiscoveryOutboxRow.tenant_id == str(tenant_id),
+                )
+            )
+            if item is None:
+                return None
+            event = DiscoveredVersionEvent.model_validate(item.payload)
+            if (event.event_id, str(event.tenant_id), str(event.account_id)) != (
+                item.event_id,
+                item.tenant_id,
+                item.account_id,
+            ):
+                return None
+            row = session.scalar(
+                select(JobRecordRow).where(
+                    JobRecordRow.id == event.opportunity_id,
+                    JobRecordRow.version == event.opportunity_version,
+                    JobRecordRow.tenant_id == item.tenant_id,
+                    JobRecordRow.owner_id == item.account_id,
+                )
+            )
+            if row is None:
+                return None
+            opportunity = _opportunity(row)
+            return DiscoveredVersionEvidence(
+                position=item.position,
+                event=event,
+                group_id=opportunity.group_id,
+                title=opportunity.title,
+                employer=opportunity.employer,
+                location=opportunity.location,
+                description=(
+                    opportunity.description if opportunity.source_access == "full_text" else None
+                ),
+                source_access=opportunity.source_access,
+                status=opportunity.status,
             )
 
     def synchronize(self, event: SearchSnapshotEvent) -> bool:

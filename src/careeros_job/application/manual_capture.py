@@ -21,6 +21,7 @@ class AccountContext(BaseModel):
     account_id: UUID
     tenant_id: UUID
     scopes: tuple[str, ...] = ()
+    client_id: str | None = None
 
 
 class TokenValidationError(Exception):
