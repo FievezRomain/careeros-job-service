@@ -45,6 +45,7 @@ from careeros_job.domain.opportunity import (
     Opportunity,
     OpportunityEvidence,
     OpportunityOwner,
+    stated_hybrid_cadences,
 )
 
 TENANT_ID = UUID("10000000-0000-4000-8000-000000000001")
@@ -411,6 +412,17 @@ def test_role_hints_gate_only_open_web_sources() -> None:
     assert [source.source_type for source in registry.sources(SIGNATURE)] == ["ats_api", "open_web"]
     without_hints = SearchSignature.model_validate({**SIGNATURE.model_dump(), "targetRoles": []})
     assert registry.sources(without_hints) == (SOURCE,)
+
+
+def test_hybrid_cadence_keeps_verbatim_and_unambiguous_counts() -> None:
+    values = stated_hybrid_cadences("Hybrid. 2 remote days per week. 6 jours sur site par mois.")
+    assert [(entry.unit, entry.days, entry.statement) for entry in values] == [
+        ("remote_days_per_week", 2, "2 remote days per week"),
+        ("onsite_days_per_month", 6, "6 jours sur site par mois"),
+    ]
+    assert stated_hybrid_cadences("Up to 2 remote days per week.") == ()
+    assert stated_hybrid_cadences("2 remote days per week. 4 remote days per week.") == ()
+    assert stated_hybrid_cadences("Hybrid, cadence discussed during interviews.") == ()
 
 
 def test_discovery_use_cases_require_internal_scopes() -> None:

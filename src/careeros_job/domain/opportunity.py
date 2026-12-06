@@ -11,6 +11,7 @@ from pydantic import (
     StringConstraints,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -108,6 +109,53 @@ class OpportunityEvidence(BaseModel):
     )
 
 
+CadenceUnit = Literal["remote_days_per_week", "onsite_days_per_month"]
+
+
+class HybridCadenceEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    unit: CadenceUnit
+    days: int = Field(strict=True, ge=0, le=31)
+    statement: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def validate_weekly_days(self) -> HybridCadenceEvidence:
+        if self.unit == "remote_days_per_week" and self.days > 7:
+            raise ValueError("weekly remote cadence cannot exceed seven days")
+        return self
+
+
+_CADENCE_WORDING: tuple[tuple[CadenceUnit, str], ...] = (
+    ("remote_days_per_week", r"remote days? per week|jours? de télétravail par semaine"),
+    ("onsite_days_per_month", r"on[- ]?site days? per month|jours? sur site par mois"),
+)
+_CADENCE_STATEMENTS = {
+    unit: re.compile(
+        rf"(?:^|[.!?;]\s+)\s*(?P<statement>(?P<days>\d{{1,2}})\s+(?:{body}))(?=\s*(?:[.!?;]|$))",
+        re.I,
+    )
+    for unit, body in _CADENCE_WORDING
+}
+
+
+def stated_hybrid_cadences(description: str | None) -> tuple[HybridCadenceEvidence, ...]:
+    if description is None:
+        return ()
+    evidence: list[HybridCadenceEvidence] = []
+    for unit, pattern in _CADENCE_STATEMENTS.items():
+        statements = tuple(pattern.finditer(description))
+        counts = {int(match["days"]) for match in statements}
+        if len(counts) != 1:
+            continue
+        days = counts.pop()
+        if days <= (7 if unit == "remote_days_per_week" else 31):
+            evidence.append(
+                HybridCadenceEvidence(unit=unit, days=days, statement=statements[0]["statement"])
+            )
+    return tuple(evidence)
+
+
 class Opportunity(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
@@ -127,6 +175,9 @@ class Opportunity(BaseModel):
     )
     status: Literal["active", "saved", "ignored", "expired", "applied"] = "active"
     evidence: OpportunityEvidence = Field(default_factory=OpportunityEvidence)
+    hybrid_cadences: tuple[HybridCadenceEvidence, ...] = Field(
+        default=(), alias="hybridCadences", max_length=2, exclude_if=lambda value: not value
+    )
     created_at: datetime = Field(alias="createdAt")
 
     @computed_field(alias="resumeEligible")  # type: ignore[prop-decorator]

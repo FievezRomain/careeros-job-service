@@ -26,6 +26,7 @@ from careeros_job.domain.opportunity import (
     OpportunityOwner,
     SourceProvenance,
     WebSourceProvenance,
+    stated_hybrid_cadences,
 )
 
 
@@ -143,6 +144,7 @@ def _opportunity(row: JobRecordRow) -> Opportunity:
         source=source,
         source_access=source_access,
         status=row.status,
+        hybrid_cadences=stated_hybrid_cadences(row.description),
         evidence=(
             OpportunityEvidence()
             if row.source_kind == "manual"
