@@ -1,3 +1,4 @@
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
@@ -5,6 +6,7 @@ from threading import Barrier
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,7 +20,7 @@ from careeros_job.adapters.sources.greenhouse import (
     GreenhouseGateway,
     TransportResponse,
 )
-from careeros_job.adapters.sources.open_web import DiscoverySources
+from careeros_job.adapters.sources.open_web import DiscoverySources, OpenWebGateway
 from careeros_job.application.discovery import (
     DiscoveredOpportunity,
     DiscoveryRunCommand,
@@ -404,6 +406,35 @@ def test_daily_discovery_groups_signatures_and_versions_only_material_changes() 
     assert changed.changed == 2
     assert len(repository.events) == 4
     assert all(value[1].version == 2 for value in repository.observations.values())
+
+
+def test_open_web_receives_approved_role_terms_beyond_the_first_five() -> None:
+    roles = tuple(f"Specialist role {index}" for index in range(7))
+
+    def gateway_response(request: httpx2.Request) -> httpx2.Response:
+        search_input = json.loads(request.content)["input"]
+        assert search_input["targetRoles"] == list(roles)
+        assert "exclusions" not in search_input
+        return httpx2.Response(
+            200,
+            json={
+                "capabilityId": "discover-job-links",
+                "outputSchemaVersion": "1.0",
+                "output": {"results": [], "searchRequests": 1},
+            },
+        )
+
+    source = SourceDefinition(
+        source_id="open-web:fixture",
+        source_type="open_web",
+        provider="gateway",
+        employer="Public web",
+    )
+    signature = SIGNATURE.model_copy(update={"target_roles": roles, "exclusions": ("private",)})
+    with httpx2.Client(transport=httpx2.MockTransport(gateway_response)) as client:
+        OpenWebGateway(client, "https://gateway.example.invalid", "synthetic-token").collect(
+            source, signature, SourceCheckpoint()
+        )
 
 
 def test_role_hints_gate_only_open_web_sources() -> None:
