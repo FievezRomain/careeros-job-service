@@ -210,7 +210,11 @@ class DiscoverySources:
         self._web = web
 
     def sources(self, signature: SearchSignature) -> tuple[SourceDefinition, ...]:
-        return self._sources
+        return tuple(
+            source
+            for source in self._sources
+            if source.source_type != "open_web" or signature.target_roles
+        )
 
     def collect(
         self, source: SourceDefinition, signature: SearchSignature, checkpoint: SourceCheckpoint

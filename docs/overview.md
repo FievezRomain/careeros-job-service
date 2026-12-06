@@ -22,6 +22,8 @@ Normalized job records, source provenance and freshness metadata.
 - `POST /v1/internal/discovery/runs` requires `discovery:run`, a correlation identifier and
   an idempotency key. It selects active snapshots inside their own IANA-timezone window,
   runs at most once per local day and shares collection only for identical signature IDs.
+- A signature may carry zero role hints. Structured sources remain eligible for
+  that signature. Open-web search requires at least one usable role hint.
 - `GET /v1/internal/job/match-events` requires `jobs:match-events:read`. It returns
   committed discovery events for the verified account and tenant in ascending position
   order. Start at `after=0` and persist the position of each successfully handled event.

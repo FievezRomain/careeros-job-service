@@ -18,6 +18,7 @@ from careeros_job.adapters.sources.greenhouse import (
     GreenhouseGateway,
     TransportResponse,
 )
+from careeros_job.adapters.sources.open_web import DiscoverySources
 from careeros_job.application.discovery import (
     DiscoveredOpportunity,
     DiscoveryRunCommand,
@@ -402,6 +403,14 @@ def test_daily_discovery_groups_signatures_and_versions_only_material_changes() 
     assert changed.changed == 2
     assert len(repository.events) == 4
     assert all(value[1].version == 2 for value in repository.observations.values())
+
+
+def test_role_hints_gate_only_open_web_sources() -> None:
+    gateway = MutableGateway()
+    registry = DiscoverySources((SOURCE,), gateway, gateway)
+    assert [source.source_type for source in registry.sources(SIGNATURE)] == ["ats_api", "open_web"]
+    without_hints = SearchSignature.model_validate({**SIGNATURE.model_dump(), "targetRoles": []})
+    assert registry.sources(without_hints) == (SOURCE,)
 
 
 def test_discovery_use_cases_require_internal_scopes() -> None:
