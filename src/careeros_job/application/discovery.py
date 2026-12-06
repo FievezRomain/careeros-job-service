@@ -51,7 +51,7 @@ class SearchSchedule(DiscoveryModel):
 
 class SearchSignature(DiscoveryModel):
     signature_id: str = Field(min_length=64, max_length=64)
-    target_roles: tuple[str, ...] = Field(min_length=1)
+    target_roles: tuple[str, ...]
     locations: tuple[str, ...] = Field(min_length=1)
     remote_policy: Literal["remote", "hybrid", "onsite", "any"]
     contract_types: tuple[str, ...] = Field(min_length=1)
