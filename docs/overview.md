@@ -96,6 +96,9 @@ the environment secret store. The gateway has a 40-second HTTP timeout and each
 canonical lookup has a five-second timeout. Failed commands can replay with the
 same idempotency key. Only normalized role, location, remote and contract
 terms cross this boundary. Matching still applies the full private criteria locally.
+Open-web discovery receives up to twenty owner-selected role terms and keeps
+the gateway's request budget unchanged. When the signature has no roles, only
+configured structured sources run.
 
 Search snippets remain source evidence. The collector only verifies explicit
 Greenhouse job URLs through the public Job Board API and keeps both references after

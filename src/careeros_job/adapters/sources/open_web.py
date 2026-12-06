@@ -91,7 +91,9 @@ class OpenWebGateway:
     ) -> SourceCollection:
         search_input = {**signature.model_dump(mode="json", exclude={"signature_id", "exclusions"})}
         search_input = {
-            name: value[:5] if isinstance(value, list) else value
+            name: value[: (20 if name == "targetRoles" else 5)]
+            if isinstance(value, list)
+            else value
             for name, value in search_input.items()
         }
         try:
