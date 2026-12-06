@@ -8,6 +8,10 @@ Ingest, normalize, deduplicate and manage job opportunities.
 
 Normalized job records, source provenance and freshness metadata.
 
+Owned opportunity versions expose `hybridCadences` when the source provides an
+unambiguous count of weekly remote days or monthly on-site days. Each value carries
+the source wording. Ambiguous, contradictory and unavailable quantities stay unknown.
+
 ## Interfaces
 
 - Inputs: Authorized feeds, user imports and source adapters.
